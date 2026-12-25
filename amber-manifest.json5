@@ -1,0 +1,32 @@
+{
+  "manifest_version": "0.1.0",
+  "program": {
+    "image": "ghcr.io/stuardox/lab-id-agentbeats-benchmark@sha256:1c0f765df592a6e1989c8456eaf665615a0a5b38327054c0d5f60db9b1e3e07e",
+    "entrypoint": [
+      "python",
+      "-u",
+      "/app/run_a2a.py",
+      "--host",
+      "0.0.0.0",
+      "--port",
+      "9009"
+    ],
+    "network": {
+      "endpoints": [
+        {
+          "name": "endpoint",
+          "port": 9009
+        }
+      ]
+    }
+  },
+  "provides": {
+    "a2a": {
+      "kind": "a2a",
+      "endpoint": "endpoint"
+    }
+  },
+  "exports": {
+    "a2a": "a2a"
+  }
+}

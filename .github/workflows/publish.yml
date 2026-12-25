@@ -1,0 +1,40 @@
+name: Build and verify candidate
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/publish.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  verify-and-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify approved archive
+        run: echo "37178d8a4f8d77f6d29ae56fbd734aeff1e23852e6150f967fd622a64611b392  candidate.zip" | sha256sum -c -
+      - name: Build container
+        run: docker build --pull -t ghcr.io/stuardox/lab-id-agentbeats-benchmark:candidate-r01 .
+      - name: Verify interface and dependencies
+        run: |
+          set -eu
+          image=ghcr.io/stuardox/lab-id-agentbeats-benchmark:candidate-r01
+          docker run --rm --entrypoint cat "$image" /app/dependency-lock.txt
+          docker run -d --name labid-smoke -p 127.0.0.1:19009:9009 "$image"
+          trap "docker logs labid-smoke; docker stop labid-smoke" EXIT
+          for attempt in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:19009/.well-known/agent-card.json > card.json; then break; fi
+            sleep 1
+          done
+          python -c 'import json; card=json.load(open("card.json")); assert card["name"]=="LAB-ID benchmark candidate"; print(card["name"], card["version"])'
+      - name: Publish verified image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          printf "%s" "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push ghcr.io/stuardox/lab-id-agentbeats-benchmark:candidate-r01
+          docker image inspect ghcr.io/stuardox/lab-id-agentbeats-benchmark:candidate-r01 --format "{{json .RepoDigests}}"
+          docker logout ghcr.io

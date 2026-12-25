@@ -1,0 +1,75 @@
+name: Evaluate LAB-ID against pinned ComtradeBench
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/evaluate.yml']
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GREEN_IMAGE: ghcr.io/yonghongzhang-io/green-comtrade-bench-v2@sha256:df91da320fba3c814914d61c09fffe73dde9276d8bf7cbb9414c0a0ab4b85f0a
+      MOCK_IMAGE: ghcr.io/yonghongzhang-io/green-comtrade-bench-v2-mock@sha256:575eb05ddddb028c234f91834d8f1bcdbc42ecb410a42857b827057314c70016
+      PURPLE_IMAGE: ghcr.io/stuardox/lab-id-agentbeats-benchmark@sha256:1c0f765df592a6e1989c8456eaf665615a0a5b38327054c0d5f60db9b1e3e07e
+      CLIENT_IMAGE: ghcr.io/agentbeats/agentbeats-client@sha256:13dfe3ef4e583a80e7ce2fe3becd0ce3b879841368a7f4fa40b6ebbabeeb014e
+    steps:
+      - name: Checkout exact evaluator workflow source from published provenance
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: yonghongzhang-io/agentbeats-leaderboard-v2
+          ref: 1189eda7b99c8344264febb5cfcd1ad1aff3c036
+          persist-credentials: false
+      - name: Prepare official scenario with registered candidate ID
+        run: |
+          python -m pip install tomli tomli-w pyyaml requests
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('scenario.ci.toml')
+          s=p.read_text()
+          baseline='019bd217-12bc-7ba0-9ef6-44370aba46a2'
+          assert s.count(baseline)==1
+          p.write_text(s.replace(baseline,'01a2ad6d-ae70-7ee0-a153-23c6ae24ec49'))
+          PY
+          python generate_compose.py --scenario scenario.ci.toml
+          python - <<'PY'
+          import os, yaml, tomli
+          from pathlib import Path
+          p=Path('docker-compose.yml')
+          data=yaml.safe_load(p.read_text()); services=data['services']
+          candidate='purple-comtrade-baseline-v2' # evaluator role, NOT baseline image
+          assert services[candidate]['image']==os.environ['PURPLE_IMAGE']
+          assert services['green-agent']['image']==os.environ['GREEN_IMAGE']
+          assert services['mock-comtrade']['image']==os.environ['MOCK_IMAGE']
+          services[candidate]['healthcheck']['test']=['CMD','python','-c','import urllib.request; assert urllib.request.urlopen("http://localhost:9009/.well-known/agent-card.json").status==200']
+          client=services['agentbeats-client']; client['image']=os.environ['CLIENT_IMAGE']; client.pop('entrypoint',None)
+          client['command']=['/app/scenario.toml','/app/output/results.json']
+          p.write_text(yaml.safe_dump(data,sort_keys=False))
+          s=tomli.loads(Path('a2a-scenario.toml').read_text())
+          assert s['participants'][0]['agentbeats_id']=='01a2ad6d-ae70-7ee0-a153-23c6ae24ec49'
+          assert s['participants'][0]['role']==candidate
+          assert len(s['participants'])==1 and len(s['config']['tasks'])==7
+          print('Exact green, mock, client + candidate digest and registered ID verified.')
+          PY
+          cat scenario.ci.toml
+          cat a2a-scenario.toml
+          cat docker-compose.yml
+          mkdir -p output
+          chmod 777 output
+      - name: Pull pinned public images and confirm candidate digest
+        run: |
+          docker compose pull
+          docker image inspect "$PURPLE_IMAGE" --format '{{json .RepoDigests}}'
+      - name: Run one external judge assessment
+        run: docker compose up --timestamps --no-color --exit-code-from agentbeats-client --abort-on-container-exit
+      - name: Record official judge results and provenance
+        run: |
+          python record_provenance.py --compose docker-compose.yml --output output/provenance.json
+          echo '=== JUDGE RESULTS ==='
+          cat output/results.json
+          echo '=== EXECUTION PROVENANCE ==='
+          cat output/provenance.json
+      - name: Cleanup isolated benchmark
+        if: always()
+        run: docker compose down -v
